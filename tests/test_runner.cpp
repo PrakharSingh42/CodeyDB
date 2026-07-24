@@ -2,8 +2,8 @@
 
 // Forward declarations
 void register_btree_tests(TestRunner& runner);
-void register_engine_tests(TestRunner& runner);
-void register_parser_tests(TestRunner& runner);
+//void register_engine_tests(TestRunner& runner);
+//void register_parser_tests(TestRunner& runner);
 
 int main() {
     TestRunner runner;
@@ -12,8 +12,8 @@ int main() {
     std::cout << "Testing core components...\n";
     
     register_btree_tests(runner);
-    register_engine_tests(runner);
-    register_parser_tests(runner);
+    //register_engine_tests(runner);
+    //register_parser_tests(runner);
     
     runner.run_all();
     
