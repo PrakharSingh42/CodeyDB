@@ -15,7 +15,7 @@ jobs:
         build_type: [Debug, Release]
     
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
     
     - name: Install dependencies
       run: |
@@ -40,7 +40,7 @@ jobs:
         timeout 30 ./prakhardb < ../tests/smoke_test.sql || true
     
     - name: Upload Build Artifacts
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       with:
         name: prakharbb-${{matrix.build_type}}
         path: ${{github.workspace}}/build/prakhardb
