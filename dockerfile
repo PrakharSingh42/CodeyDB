@@ -23,4 +23,4 @@ RUN mkdir build && cd build && cmake .. && make
 EXPOSE 7681
 
 # Run database in web terminal
-CMD ["ttyd", "-p", "7681", "-c", "admin:demo123", "./build/prakhardb"]
+CMD ["ttyd", "-p", "7681", "-c", "admin:demo123", "/app/build/prakhardb"]
