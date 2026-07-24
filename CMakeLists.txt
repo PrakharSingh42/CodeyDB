@@ -4,28 +4,42 @@ project(PrakharDB)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Collect source files
-set(SOURCES
-    src/main.cpp
+set(DB_SOURCES
     src/engine.cpp
     src/parser.cpp
     src/btree.cpp
 )
 
-# Create executable
-add_executable(prakhardb ${SOURCES})
+add_library(prakhardb_lib ${DB_SOURCES})
 
-# Include directories
-target_include_directories(prakhardb PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_include_directories(prakhardb_lib PUBLIC
+    ${CMAKE_SOURCE_DIR}/src
+)
 
-# Compiler flags
+add_executable(prakhardb
+    src/main.cpp
+)
+
+target_link_libraries(prakhardb
+    prakhardb_lib
+)
+
+enable_testing()
+
+add_executable(test_runner
+    tests/test_runner.cpp
+)
+
+target_link_libraries(test_runner
+    prakhardb_lib
+)
+
+add_test(NAME EngineTests COMMAND test_runner)
+
 if(MSVC)
     target_compile_options(prakhardb PRIVATE /W4)
+    target_compile_options(test_runner PRIVATE /W4)
 else()
-    target_compile_options(prakhardb PRIVATE -Wall -Wextra -std=c++17)
-endif()
-
-# Link filesystem library if needed (older compilers)
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.0)
-    target_link_libraries(prakhardb stdc++fs)
+    target_compile_options(prakhardb PRIVATE -Wall -Wextra)
+    target_compile_options(test_runner PRIVATE -Wall -Wextra)
 endif()
