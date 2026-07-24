@@ -3,7 +3,7 @@
 #include <vector>
 #include <fstream>
 #include <cstdint>
-
+#include <cstring>
 namespace PrakharDB {
 
 constexpr uint32_t NODE_SIZE = 512;
