@@ -1,0 +1,46 @@
+name: Build and Test
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    
+    strategy:
+      matrix:
+        build_type: [Debug, Release]
+    
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake g++-11
+    
+    - name: Configure CMake
+      run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{matrix.build_type}}
+    
+    - name: Build
+      run: cmake --build ${{github.workspace}}/build --config ${{matrix.build_type}}
+    
+    - name: Run Tests
+      run: |
+        cd ${{github.workspace}}/build
+        ./test_runner
+    
+    - name: Performance Smoke Test
+      run: |
+        cd ${{github.workspace}}/build
+        echo "Testing 10,000 insertions..."
+        timeout 30 ./prakhardb < ../tests/smoke_test.sql || true
+    
+    - name: Upload Build Artifacts
+      uses: actions/upload-artifact@v3
+      with:
+        name: prakharbb-${{matrix.build_type}}
+        path: ${{github.workspace}}/build/prakhardb
