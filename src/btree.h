@@ -1,75 +1,50 @@
 #pragma once
-#include <string>
+// B+Tree over pages: unique uint64 keys to uint64 values. The root page id never
+// changes. Entries are never removed, because deletes are row versions.
+#include <functional>
+#include <optional>
 #include <vector>
-#include <fstream>
-#include <cstdint>
-#include <cstring>
-namespace PrakharDB {
+#include "storage.h"
 
-constexpr uint32_t NODE_SIZE = 512;
-constexpr uint32_t MAX_KEYS = 31;    // Maximum keys per node
-constexpr uint32_t MIN_KEYS = 15;    // Minimum keys (for deletion, not enforced)
+namespace codeydb {
 
-// Order of B+Tree: MAX_KEYS keys, MAX_KEYS+1 children for internal nodes
-constexpr uint32_t MAX_CHILDREN = MAX_KEYS + 1;
-
-struct BTreeNode {
-    bool is_leaf;
-    uint32_t num_keys;
-    uint32_t next_leaf;  // Only used in leaf nodes
-    
-    // For leaf nodes: keys and values (file offsets)
-    // For internal nodes: keys and child node indices
-    int32_t keys[MAX_KEYS];
-    uint64_t values[MAX_CHILDREN];  // One extra slot for children
-    
-    BTreeNode() : is_leaf(true), num_keys(0), next_leaf(0) {
-        memset(keys, 0, sizeof(keys));
-        memset(values, 0, sizeof(values));
-    }
-    
-    void Serialize(char* buffer) const;
-    void Deserialize(const char* buffer);
-};
+constexpr uint32_t NODE_CAPACITY = (PAGE_SIZE - 32) / 16;
 
 class BPlusTree {
 public:
-    BPlusTree(const std::string& filename);
-    ~BPlusTree();
-    
-    bool Insert(int32_t key, uint64_t value);
-    bool Search(int32_t key, uint64_t& value);
-    bool Remove(int32_t key);
-    std::vector<std::pair<int32_t, uint64_t>> RangeSearch(int32_t start, int32_t end);
-    
-    void Print();
+    BPlusTree(Storage& storage, uint32_t root, uint32_t max_keys = NODE_CAPACITY)
+        : storage_(storage), root_(root), max_keys_(max_keys) {}
+
+    // Turn an empty page into an empty tree (inside a mini-transaction)
+    static void Init(Storage& storage, uint32_t root);
+
+    std::optional<uint64_t> Find(uint64_t key);
+    // Insert or overwrite, inside a mini-transaction. `allocate` returns a new page id.
+    void Put(uint64_t key, uint64_t value, const std::function<uint32_t()>& allocate);
+    // Visit entries with key >= from in order, until fn returns false
+    void Scan(uint64_t from, const std::function<bool(uint64_t, uint64_t)>& fn);
 
 private:
-    std::fstream file_;
-    std::string filename_;
-    uint32_t root_index_;
-    uint32_t num_nodes_;
-    
-    // File header for persistence
-    struct FileHeader {
-        uint32_t magic = 0x42544C45;  // "BTLE"
-        uint32_t root_index = 0;
-        uint32_t num_nodes = 0;
+    struct Node {
+        bool leaf = true;
+        uint64_t link = 0;  // leaf: next leaf page. internal: leftmost child
+        std::vector<std::pair<uint64_t, uint64_t>> entries;
     };
-    
-    uint32_t AllocateNode();
-    void WriteNode(uint32_t index, const BTreeNode& node);
-    void ReadNode(uint32_t index, BTreeNode& node);
-    void SaveHeader();
-    void LoadHeader();
-    
-    // Core B+Tree operations
-    bool InsertNonFull(uint32_t node_index, int32_t key, uint64_t value);
-    void SplitChild(uint32_t parent_index, uint32_t child_index);
-    bool SearchInternal(uint32_t node_index, int32_t key, uint64_t& value);
-    
-    // Helper to find insertion position in a node
-    int FindKeyPosition(const BTreeNode& node, int32_t key);
+    struct Split {
+        uint64_t separator;
+        uint32_t right;
+    };
+
+    Storage& storage_;
+    uint32_t root_;
+    uint32_t max_keys_;
+
+    Node Load(uint32_t id);
+    void Save(uint32_t id, const Node& node);
+    static uint32_t Child(const Node& node, uint64_t key);
+    uint32_t FindLeaf(uint64_t key);
+    std::optional<Split> Insert(uint32_t id, uint64_t key, uint64_t value,
+                                const std::function<uint32_t()>& allocate, int depth);
 };
 
-} // namespace PrakharDB
+} // namespace codeydb

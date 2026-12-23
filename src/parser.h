@@ -1,44 +1,45 @@
 #pragma once
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
-#include <cstdint>
 
-namespace PrakharDB {
+namespace codeydb {
 
-enum class QueryType {
-    CREATE_TABLE,
-    INSERT,
-    SELECT,
-    DELETE,
-    EXIT,
-    UNKNOWN
+enum class Command {
+    CREATE_TABLE, INSERT, SELECT, UPDATE, DELETE, BEGIN, COMMIT, ROLLBACK,
+    HISTORY, TAIL, EXIT
+};
+
+struct Literal {
+    std::string text;
+    bool quoted = false;
 };
 
 struct ColumnDef {
     std::string name;
-    std::string type;
+    std::string type;  // "INT" or "TEXT"
 };
 
-struct Query {
-    QueryType type = QueryType::UNKNOWN;
-    std::string table_name;
-    std::vector<ColumnDef> columns;     // For CREATE TABLE
-    std::vector<std::string> values;    // For INSERT
-    std::string where_column;           // For SELECT/DELETE WHERE
-    std::string where_value;            // For SELECT/DELETE WHERE
-    bool has_where = false;
+struct Condition {
+    std::string column;
+    Literal value;
 };
 
-class Parser {
-public:
-    static Query Parse(const std::string& input);
-    
-private:
-    static std::vector<std::string> Tokenize(const std::string& input);
-    static Query ParseCreate(const std::vector<std::string>& tokens);
-    static Query ParseInsert(const std::vector<std::string>& tokens);
-    static Query ParseSelect(const std::vector<std::string>& tokens);
-    static Query ParseDelete(const std::vector<std::string>& tokens);
+struct Statement {
+    Command command = Command::EXIT;
+    std::string table;
+    std::vector<ColumnDef> columns;                       // CREATE TABLE
+    std::vector<Literal> values;                          // INSERT
+    std::vector<std::pair<std::string, Literal>> assignments;  // UPDATE
+    std::optional<Condition> where;
+    std::optional<uint64_t> as_of;                        // SELECT
+    uint64_t from = 0;                                    // TAIL
+    bool explain = false;
 };
 
-} // namespace PrakharDB
+// Parses any number of ';' separated statements. Throws DbError with a message
+// saying what was expected.
+std::vector<Statement> Parse(const std::string& sql);
+
+} // namespace codeydb

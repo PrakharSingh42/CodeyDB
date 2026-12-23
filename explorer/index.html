@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CodeyDB explorer</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2230; --muted:#667085; --line:#d9dde5;
+          --accent:#2f6fed; --changed:#ffe7a3; --dirty:#f59e42; --ok:#177245; --bad:#b42318; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151c; --card:#1b1f29; --ink:#e7eaf0; --muted:#98a2b3; --line:#323848;
+            --accent:#6c9bff; --changed:#6b5410; --dirty:#c8741f; --ok:#5fd39a; --bad:#ff8a80; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,sans-serif; }
+  header { display:flex; gap:12px; align-items:center; padding:12px 16px; flex-wrap:wrap; }
+  h1 { font-size:18px; margin:0 auto 0 0; }
+  h2 { font-size:13px; margin:0 0 8px; }
+  main { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; padding:0 16px 16px; }
+  @media (max-width:900px) { main { grid-template-columns:minmax(0,1fr); } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; overflow:auto; }
+  .wide { grid-column:1/-1; }
+  textarea { width:100%; height:64px; font:13px ui-monospace,monospace; background:var(--bg); color:var(--ink);
+             border:1px solid var(--line); border-radius:6px; padding:8px; }
+  button, select { font:inherit; background:var(--card); color:var(--ink); border:1px solid var(--line);
+                   border-radius:6px; padding:5px 10px; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .buttons { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+  table { border-collapse:collapse; font:12px ui-monospace,monospace; margin-top:8px; }
+  th,td { border:1px solid var(--line); padding:3px 8px; text-align:left; white-space:pre; }
+  pre { font:12px ui-monospace,monospace; margin:8px 0 0; white-space:pre-wrap; word-break:break-all; }
+  .muted { color:var(--muted); font-size:12px; }
+  .error { color:var(--bad); } .good { color:var(--ok); }
+  .frames { display:flex; gap:6px; flex-wrap:wrap; }
+  .frame { border:1px solid var(--line); border-radius:6px; padding:4px 8px; min-width:74px; font-size:12px; }
+  .frame.dirty { border:2px solid var(--dirty); }
+  .changed { background:var(--changed); }
+  .chain { display:flex; gap:4px; align-items:center; margin:4px 0; font:12px ui-monospace,monospace; }
+  .version { border:1px solid var(--line); border-radius:6px; padding:2px 8px; white-space:nowrap; }
+  .version.aborted { opacity:.5; text-decoration:line-through; }
+  .version.uncommitted { border-style:dashed; border-color:var(--dirty); }
+  svg text { fill:var(--ink); font:11px ui-monospace,monospace; }
+  svg rect { fill:var(--card); stroke:var(--line); }
+  svg rect.changed { fill:var(--changed); }
+  svg line { stroke:var(--line); }
+  input[type=range] { width:100%; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CodeyDB explorer</h1>
+  <label>Table <select id="table"></select></label>
+  <button id="sample">Load sample data</button>
+  <button id="crash">Crash and recover</button>
+  <button id="reset">Reset</button>
+</header>
+<main>
+  <section>
+    <h2>SQL</h2>
+    <textarea id="sql" spellcheck="false">CREATE TABLE users (id INT, name TEXT);</textarea>
+    <div class="buttons">
+      <button class="primary" id="run">Run (Ctrl+Enter)</button>
+      <button data-sql="BEGIN">Begin</button>
+      <button data-sql="COMMIT">Commit</button>
+      <button data-sql="ROLLBACK">Rollback</button>
+      <button id="insert">Insert a row</button>
+      <button data-sql=".checkpoint">Checkpoint</button>
+    </div>
+    <div id="status" class="muted" role="status"></div>
+    <div id="result"></div>
+  </section>
+  <section>
+    <h2>Time travel</h2>
+    <input type="range" id="slider" min="0" max="0" value="0" aria-label="Commit number">
+    <div id="when" class="muted"></div>
+    <div id="past"></div>
+  </section>
+  <section class="wide"><h2>B+Tree index <span class="muted">highlighted pages were written by the last action</span></h2><div id="tree"></div></section>
+  <section><h2>Buffer pool <span class="muted" id="stats"></span></h2><div id="frames" class="frames"></div><div class="muted">An orange border means the page is not yet in the data file.</div></section>
+  <section><h2>Write-ahead log <span class="muted" id="walcount"></span></h2><div id="wal"></div></section>
+  <section><h2>Row versions <span class="muted">newest first</span></h2><div id="versions"></div></section>
+  <section><h2>Change stream</h2><pre id="tail"></pre></section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let state = null, changed = new Set(), seenLsn = 0;
+
+// All database content goes through textContent, never innerHTML
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+function svg(tag, attrs, text) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+async function post(path, body) {
+  const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"},
+                                      body: JSON.stringify(body || {})});
+  return response.json();
+}
+const run = command => post("/api/run", {command});
+
+function grid(columns, rows) {
+  const table = el("table"), head = el("tr");
+  columns.forEach(c => head.append(el("th", c)));
+  table.append(head);
+  rows.forEach(r => { const tr = el("tr"); r.forEach(v => tr.append(el("td", v))); table.append(tr); });
+  return table;
+}
+function show(target, reply) {
+  target.replaceChildren();
+  if (!reply.ok) return target.append(el("div", reply.error, "error"));
+  if (reply.lines.length) target.append(el("pre", reply.lines.join("\n")));
+  if (reply.columns.length) target.append(grid(reply.columns, reply.rows), el("div", reply.rows.length + " row(s)", "muted"));
+  if (reply.message) target.append(el("div", reply.message, "good"));
+}
+
+async function execute(command) {
+  show($("result"), await run(command));
+  await refresh();
+}
+
+async function refresh() {
+  let reply = await run(".state " + $("table").value);
+  if (!reply.ok) { $("status").textContent = reply.error; return; }
+  const names = reply.state.tables;
+  const chosen = names.includes($("table").value) ? $("table").value : names[0] || "";
+  if (chosen !== $("table").value || $("table").options.length !== names.length) {
+    $("table").replaceChildren(...names.map(n => el("option", n)));
+    $("table").value = chosen;
+    reply = await run(".state " + chosen);
+  }
+  const previous = state ? state.lastCommit : 0;
+  state = reply.state;
+
+  changed = new Set();
+  state.wal.filter(r => r.lsn > seenLsn).forEach(r => r.pages.forEach(p => changed.add(p.page)));
+  if (state.wal.length) seenLsn = state.wal[state.wal.length - 1].lsn;
+
+  $("status").textContent = "Last commit: " + state.lastCommit + (state.inTransaction ? " | in a transaction" : "");
+  drawTree(); drawBuffer(); drawWal(); drawVersions();
+
+  const slider = $("slider"), atEnd = Number(slider.value) >= previous;
+  slider.max = state.lastCommit;
+  if (atEnd) slider.value = state.lastCommit;
+  await drawPast();
+  const tail = chosen ? await run("TAIL " + chosen) : null;
+  $("tail").textContent = tail && tail.ok ? tail.lines.slice(-20).join("\n") || "No committed changes yet." : "";
+}
+
+async function drawPast() {
+  const table = $("table").value, commit = Number($("slider").value);
+  $("when").textContent = table ? table + " as of commit " + commit + " of " + state.lastCommit : "Create a table first.";
+  if (!table) return $("past").replaceChildren();
+  show($("past"), await run("SELECT * FROM " + table + " AS OF " + commit));
+}
+
+function drawTree() {
+  const box = $("tree");
+  if (!state.table) return box.replaceChildren(el("div", "No table yet.", "muted"));
+  const nodes = new Map(state.table.nodes.map(n => [n.page, n]));
+  const place = new Map(), levelHeight = 72, gap = 14;
+  let x = 0, depthMax = 0;
+  const width = n => Math.max(48, n.keys.join("  ").length * 6.7 + 16);
+  (function layout(page, depth) {
+    const n = nodes.get(page);
+    if (!n) return null;
+    depthMax = Math.max(depthMax, depth);
+    const children = n.children.map(c => layout(c, depth + 1)).filter(c => c !== null);
+    let center;
+    if (children.length) center = (children[0] + children[children.length - 1]) / 2;
+    else { center = x + width(n) / 2; x += width(n) + gap; }
+    place.set(page, {x: center, y: depth * levelHeight + 6});
+    return center;
+  })(state.table.nodes[0].page, 0);
+
+  const pad = 120;
+  const root = svg("svg", {width: x + pad * 2, height: depthMax * levelHeight + 52, role: "img",
+                           "aria-label": "B+Tree of " + state.table.name});
+  for (const n of nodes.values()) {
+    const from = place.get(n.page);
+    for (const c of n.children) {
+      const to = place.get(c);
+      if (to) root.append(svg("line", {x1: from.x + pad, y1: from.y + 26, x2: to.x + pad, y2: to.y}));
+    }
+  }
+  for (const n of nodes.values()) {
+    const at = place.get(n.page), w = width(n);
+    root.append(svg("rect", {x: at.x + pad - w / 2, y: at.y, width: w, height: 26, rx: 5,
+                             class: changed.has(n.page) ? "changed" : ""}),
+                svg("text", {x: at.x + pad, y: at.y + 17, "text-anchor": "middle"}, n.keys.join("  ")),
+                svg("text", {x: at.x + pad, y: at.y + 39, "text-anchor": "middle", opacity: .55}, "p" + n.page));
+  }
+  box.replaceChildren(root);
+  box.scrollLeft = Math.max(0, (root.width.baseVal.value - box.clientWidth) / 2);
+}
+
+function drawBuffer() {
+  const b = state.buffer;
+  $("stats").textContent = b.frames.length + " of " + b.capacity + " frames, " + b.hits + " hits, " +
+                           b.misses + " misses, " + b.evictions + " evictions";
+  $("frames").replaceChildren(...b.frames.map(f =>
+    el("div", "p" + f.page + " " + f.type, "frame" + (f.dirty ? " dirty" : "") + (changed.has(f.page) ? " changed" : ""))));
+}
+
+function drawWal() {
+  $("walcount").textContent = state.walRecords + " record(s) since the last checkpoint";
+  if (!state.wal.length) return $("wal").replaceChildren(el("div", "Empty: everything is in the data file.", "muted"));
+  $("wal").replaceChildren(grid(["lsn", "bytes", "pages (* = full image)"],
+    state.wal.slice().reverse().slice(0, 10).map(r =>
+      [String(r.lsn), String(r.bytes), r.pages.map(p => "p" + p.page + (p.full ? "*" : "")).join(" ")])));
+}
+
+function drawVersions() {
+  const rows = state.table ? state.table.rows : [];
+  if (!rows.length) return $("versions").replaceChildren(el("div", "No rows yet.", "muted"));
+  // Rows with the longest history are the interesting ones
+  const sorted = rows.slice().sort((a, b) => b.versions.length - a.versions.length).slice(0, 12);
+  $("versions").replaceChildren(...sorted.map(row => {
+    const chain = el("div", undefined, "chain");
+    chain.append(el("strong", row.key + ":"));
+    row.versions.forEach((v, i) => {
+      if (i) chain.append(el("span", "\u2192"));
+      const label = v.deleted ? "deleted" : v.values.slice(1).join(", ");
+      chain.append(el("span", label + " (" + v.state + ")", "version " + v.state.split(" ")[0]));
+    });
+    return chain;
+  }));
+}
+
+async function sample() {
+  const made = await run("CREATE TABLE users (id INT, name TEXT)");
+  const names = ["Asha", "Ravi", "Meera", "Kabir", "Isha", "Arjun", "Nila", "Dev", "Tara", "Om", "Zoya", "Vik"];
+  if (made.ok) for (let i = 0; i < names.length; i++) await run(`INSERT INTO users VALUES (${i + 1}, '${names[i]}')`);
+  await run("UPDATE users SET name = 'Asha K' WHERE id = 1");
+  await run("DELETE FROM users WHERE id = 2");
+  $("table").replaceChildren(el("option", "users"));
+  $("sql").value = "SELECT * FROM users;";
+  await execute($("sql").value);
+}
+
+$("run").onclick = () => execute($("sql").value);
+$("sql").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) execute($("sql").value); };
+document.querySelectorAll("[data-sql]").forEach(b => b.onclick = () => execute(b.dataset.sql));
+$("insert").onclick = () => {
+  if (!state.table) return execute("CREATE TABLE users (id INT, name TEXT)");
+  const next = Math.max(0, ...state.table.rows.map(r => Number(r.key))) + 1;
+  if (state.table.columns.length === 2) execute(`INSERT INTO ${state.table.name} VALUES (${next}, 'row${next}')`);
+  else $("status").textContent = "Use the SQL box to insert into this table.";
+};
+$("sample").onclick = sample;
+$("table").onchange = () => { $("slider").value = $("slider").max; refresh(); };
+$("slider").oninput = drawPast;
+$("crash").onclick = async () => {
+  await post("/api/crash");
+  seenLsn = 0;
+  await refresh();
+  $("result").replaceChildren(el("div", "The engine was killed and restarted. Recovery replayed " +
+    state.recovered + " log record(s); every committed change is still here.", "good"));
+};
+$("reset").onclick = async () => {
+  if (!confirm("Delete all data in the explorer database?")) return;
+  await post("/api/reset");
+  state = null; seenLsn = 0;
+  $("result").replaceChildren();
+  await refresh();
+};
+refresh();
+</script>
+</body>
+</html>

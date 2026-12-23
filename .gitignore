@@ -24,3 +24,8 @@ data/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Sync example output
+*.sqlite
+# Explorer database
+explorer-data/
